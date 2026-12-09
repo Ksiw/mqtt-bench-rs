@@ -53,7 +53,14 @@ fn main() {
 
     for wid in 0..cfg.workers {
         let count = base + usize::from(wid < rem);
-        let h = spawn_worker(wid, next_id, count, addr, Arc::clone(&cfg), Arc::clone(&stats));
+        let h = spawn_worker(
+            wid,
+            next_id,
+            count,
+            addr,
+            Arc::clone(&cfg),
+            Arc::clone(&stats),
+        );
         worker_handles.push(h);
         next_id += count;
     }
@@ -111,7 +118,7 @@ async fn run_monitor(cfg: &Config, stats: &Arc<GlobalStats>) {
                 }
                 prev_tick = cur.clone();
 
-                if sub_ticks % 10 != 0 {
+                if !sub_ticks.is_multiple_of(10) {
                     continue;
                 }
 
@@ -130,7 +137,7 @@ async fn run_monitor(cfg: &Config, stats: &Arc<GlobalStats>) {
                         ),
                         Mode::Pub => println!(
                             "[{elapsed:3}s] conn={}/{} pub={}/s (ack={}/s) {:.2} MB/s",
-                            cur.conn_ok, cur.clients_total(cfg.clients),
+                            cur.conn_ok, cfg.clients,
                             d_pub, d_ack,
                             (d_pbytes as f64) / 1_048_576.0
                         ),
@@ -183,16 +190,6 @@ async fn run_monitor(cfg: &Config, stats: &Arc<GlobalStats>) {
                 break;
             }
         }
-    }
-}
-
-trait SnapshotExt {
-    fn clients_total(&self, n: usize) -> usize;
-}
-
-impl SnapshotExt for StatsSnapshot {
-    fn clients_total(&self, n: usize) -> usize {
-        n
     }
 }
 

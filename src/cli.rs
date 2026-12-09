@@ -95,13 +95,21 @@ pub fn parse_args() -> Result<Option<Config>, String> {
         return Ok(None);
     }
 
-    let mut cfg = Config::default();
-    cfg.mode = match first.as_str() {
+    let mode = match first.as_str() {
         "pub" => Mode::Pub,
         "sub" => Mode::Sub,
         "pair" => Mode::Pair,
         "conn" => Mode::Conn,
-        other => return Err(format!("Unknown mode '{other}'. Expected: pub | sub | pair | conn")),
+        other => {
+            return Err(format!(
+                "Unknown mode '{other}'. Expected: pub | sub | pair | conn"
+            ))
+        }
+    };
+
+    let mut cfg = Config {
+        mode,
+        ..Config::default()
     };
 
     while let Some(arg) = args.next() {
@@ -117,7 +125,9 @@ pub fn parse_args() -> Result<Option<Config>, String> {
                 cfg.proto = match v {
                     4 => Proto::Mqtt311,
                     5 => Proto::Mqtt5,
-                    _ => return Err("Unsupported MQTT version (use 4 for 3.1.1 or 5 for 5.0)".into()),
+                    _ => {
+                        return Err("Unsupported MQTT version (use 4 for 3.1.1 or 5 for 5.0)".into())
+                    }
                 };
             }
             "-c" | "--clients" => cfg.clients = parse_num(&mut args, "--clients")?,
@@ -131,7 +141,9 @@ pub fn parse_args() -> Result<Option<Config>, String> {
             }
             "-s" | "--size" => cfg.size = parse_num(&mut args, "--size")?,
             "-b" | "--batch" => cfg.batch = parse_num::<usize>(&mut args, "--batch")?.max(1),
-            "-F" | "--inflight" => cfg.inflight = parse_num::<usize>(&mut args, "--inflight")?.max(1),
+            "-F" | "--inflight" => {
+                cfg.inflight = parse_num::<usize>(&mut args, "--inflight")?.max(1)
+            }
             "-r" | "--rate" => cfg.rate_per_sec = parse_num(&mut args, "--rate")?,
             "-R" | "--conn-rate" => cfg.conn_rate = parse_num(&mut args, "--conn-rate")?,
             "-d" | "--duration" => cfg.duration_secs = parse_num(&mut args, "--duration")?,
@@ -151,6 +163,38 @@ pub fn parse_args() -> Result<Option<Config>, String> {
 
     if cfg.clients == 0 {
         return Err("--clients must be >= 1".into());
+    }
+    if cfg.inflight > u16::MAX as usize {
+        return Err("--inflight must be <= 65535".into());
+    }
+    if cfg.buf_kb > u32::MAX as usize / 1024 {
+        return Err("--buf-kb is too large".into());
+    }
+    for (name, value) in [
+        ("--topic", Some(cfg.topic.as_str())),
+        ("--username", cfg.username.as_deref()),
+        ("--password", cfg.password.as_deref()),
+    ] {
+        if let Some(value) = value {
+            if value.len() > u16::MAX as usize || value.contains('\0') {
+                return Err(format!(
+                    "{name} must fit in an MQTT string and contain no NUL"
+                ));
+            }
+        }
+    }
+    if cfg.topic.is_empty() {
+        return Err("--topic must not be empty".into());
+    }
+    if cfg.size > 268_435_455usize.saturating_sub(cfg.topic.len() + 32) {
+        return Err("--size exceeds the MQTT packet size limit".into());
+    }
+    if cfg
+        .batch
+        .checked_mul(cfg.size + cfg.topic.len() + 32)
+        .is_none()
+    {
+        return Err("--batch is too large".into());
     }
     if cfg.latency && cfg.size < 8 {
         cfg.size = 8;

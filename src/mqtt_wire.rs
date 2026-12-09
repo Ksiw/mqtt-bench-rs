@@ -225,13 +225,29 @@ impl PublishTemplate {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FrameEvent<'a> {
-    Connack { reason_code: u8 },
-    Suback,
-    Puback { packet_id: u16 },
-    Pubrec { packet_id: u16 },
-    Pubrel { packet_id: u16 },
-    Pubcomp { packet_id: u16 },
-    Publish { qos: u8, packet_id: u16, payload: &'a [u8] },
+    Connack {
+        reason_code: u8,
+    },
+    Suback {
+        success: bool,
+    },
+    Puback {
+        packet_id: u16,
+    },
+    Pubrec {
+        packet_id: u16,
+    },
+    Pubrel {
+        packet_id: u16,
+    },
+    Pubcomp {
+        packet_id: u16,
+    },
+    Publish {
+        qos: u8,
+        packet_id: u16,
+        payload: &'a [u8],
+    },
     Pingresp,
     Other,
 }
@@ -272,6 +288,9 @@ where
                     return Err(());
                 }
                 let qos = (first >> 1) & 0x03;
+                if qos == 3 {
+                    return Err(());
+                }
                 let mut packet_id = 0u16;
                 if qos > 0 {
                     if idx + 2 > body.len() {
@@ -331,7 +350,25 @@ where
                     reason_code: body[1],
                 });
             }
-            PKT_SUBACK => on_frame(FrameEvent::Suback),
+            PKT_SUBACK => {
+                if body.len() < 3 {
+                    return Err(());
+                }
+                let codes_start = if proto == Proto::Mqtt5 {
+                    let Some((len, used)) = decode_vbi(&body[2..])? else {
+                        return Err(());
+                    };
+                    2 + used + len
+                } else {
+                    2
+                };
+                if codes_start >= body.len() {
+                    return Err(());
+                }
+                on_frame(FrameEvent::Suback {
+                    success: body[codes_start..].iter().all(|&code| code < 0x80),
+                });
+            }
             PKT_PINGRESP => on_frame(FrameEvent::Pingresp),
             _ => on_frame(FrameEvent::Other),
         }
@@ -344,6 +381,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_reserved_publish_qos() {
+        let mut pos = 0;
+        assert!(parse_frames(&[0x36, 2, 0, 0], &mut pos, Proto::Mqtt311, |_| {}).is_err());
+    }
+
+    #[test]
+    fn suback_reports_rejection_and_rejects_truncation() {
+        for (proto, frame) in [
+            (Proto::Mqtt311, vec![0x90, 3, 0, 1, 0x80]),
+            (Proto::Mqtt5, vec![0x90, 4, 0, 1, 0, 0x87]),
+        ] {
+            let mut pos = 0;
+            let mut success = true;
+            parse_frames(&frame, &mut pos, proto, |event| {
+                if let FrameEvent::Suback { success: accepted } = event {
+                    success = accepted;
+                }
+            })
+            .unwrap();
+            assert!(!success);
+        }
+        let mut pos = 0;
+        assert!(parse_frames(&[0x90, 2, 0, 1], &mut pos, Proto::Mqtt311, |_| {}).is_err());
+    }
 
     #[test]
     fn vbi_roundtrip() {
@@ -365,7 +428,12 @@ mod tests {
         let mut pos = 0;
         let mut events = Vec::new();
         parse_frames(&wire, &mut pos, Proto::Mqtt5, |ev| {
-            if let FrameEvent::Publish { qos, packet_id, payload } = ev {
+            if let FrameEvent::Publish {
+                qos,
+                packet_id,
+                payload,
+            } = ev
+            {
                 assert_eq!(qos, 1);
                 assert_eq!(packet_id, 0x1234);
                 assert_eq!(payload.len(), 16);

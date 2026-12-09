@@ -162,7 +162,11 @@ async fn run_worker_local(
             }
         }));
         if let Some(iv) = conn_interval {
-            tokio::time::sleep(iv).await;
+            let mut stop_rx = stats.stop_rx.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(iv) => {}
+                _ = stop_rx.changed() => break,
+            }
         }
     }
 
@@ -299,6 +303,7 @@ async fn run_stream<S>(
             return;
         }
         let mut sub_acked = false;
+        let mut sub_failed = false;
         while !sub_acked && !stats.stop.load(Ordering::Relaxed) {
             let n = match stream.read(&mut tmp).await {
                 Ok(0) | Err(_) => return,
@@ -307,12 +312,17 @@ async fn run_stream<S>(
             read_buf.extend_from_slice(&tmp[..n]);
             let mut pos = 0;
             if parse_frames(&read_buf, &mut pos, cfg.proto, |ev| {
-                if matches!(ev, FrameEvent::Suback) {
-                    sub_acked = true;
+                if let FrameEvent::Suback { success } = ev {
+                    sub_acked = success;
+                    sub_failed = !success;
                 }
             })
             .is_err()
             {
+                return;
+            }
+            if sub_failed {
+                wstats.conn_err.add(1);
                 return;
             }
             if pos == read_buf.len() {
@@ -349,8 +359,8 @@ async fn run_stream<S>(
     let inflight = Rc::new(Cell::new(0usize));
     let ack_notify = Rc::new(Notify::new());
 
-    let needs_reader = matches!(cfg.mode, Mode::Sub | Mode::Pair)
-        || (cfg.mode == Mode::Pub && cfg.qos > 0);
+    let needs_reader =
+        matches!(cfg.mode, Mode::Sub | Mode::Pair) || (cfg.mode == Mode::Pub && cfg.qos > 0);
     let needs_writer = matches!(cfg.mode, Mode::Pub | Mode::Pair);
 
     let shared_wr = Rc::new(tokio::sync::Mutex::new(wr));

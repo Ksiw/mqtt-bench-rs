@@ -19,7 +19,10 @@ impl CachePaddedU64 {
     pub fn store_max(&self, v: u64) {
         let mut cur = self.0.load(Ordering::Relaxed);
         while v > cur {
-            match self.0.compare_exchange_weak(cur, v, Ordering::Relaxed, Ordering::Relaxed) {
+            match self
+                .0
+                .compare_exchange_weak(cur, v, Ordering::Relaxed, Ordering::Relaxed)
+            {
                 Ok(_) => break,
                 Err(actual) => cur = actual,
             }
@@ -192,8 +195,8 @@ mod tests {
         let snap = g.snapshot();
         let p50 = snap.percentile_us(50.0);
         let p99 = snap.percentile_us(99.0);
-        assert!(p50 >= 60.0 && p50 <= 150.0, "p50={p50}");
-        assert!(p99 >= 1000.0 && p99 <= 3000.0, "p99={p99}");
+        assert!((60.0..=150.0).contains(&p50), "p50={p50}");
+        assert!((1000.0..=3000.0).contains(&p99), "p99={p99}");
         assert_eq!(snap.lat_max_ns, 2_000_000);
     }
 }
