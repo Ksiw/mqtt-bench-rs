@@ -55,18 +55,28 @@ cargo build --release --target aarch64-unknown-linux-gnu
 
 ### Reproducible Broker Benchmark Script
 
-`scripts/bench_broker.py` automates running `QoS 0`, `QoS 1`, and `QoS 2` benchmarks (locally or via SSH on a dedicated generator machine) while sampling the broker's `/proc/<pid>` CPU%, RSS, and open file descriptors:
+`scripts/bench_broker.py` is **broker-agnostic** — it works with any MQTT broker (`Mosquitto`, `FlashMQ`, `NanoMQ`, `EMQX`, `Mochi`, `Rumqttd`, `LocalBro`, etc.). It runs `QoS 0`, `QoS 1`, and `QoS 2` benchmarks (locally or via SSH on a remote generator), samples the broker's `/proc/<pid>` CPU%, RSS, and open file descriptors every second, and outputs a Markdown table and JSON summary:
 
 ```bash
+# Start any broker automatically via --broker-cmd (example: Mosquitto or FlashMQ)
 python3 scripts/bench_broker.py \
-  --name "LocalBro" \
+  --name "Mosquitto" \
   --broker-host 192.168.0.22 \
   --port 11883 \
-  --broker-cmd "./target/release/localbro --headless --config /tmp/broker.json --socket /tmp/localbro.sock" \
+  --broker-cmd "mosquitto -c /tmp/mosquitto.conf" \
   --ssh-target pi5max@192.168.0.20 \
-  --bench-bin ~/mqtt_bench_rs \
+  --bench-bin './mqtt_bench_rs' \
   --duration 180 \
   --out-json results.json
+
+# Or attach to an already running broker by PID (example: EMQX or systemd service)
+python3 scripts/bench_broker.py \
+  --name "EMQX" \
+  --pid $(pgrep -n beam.smp) \
+  --broker-host 192.168.0.22 \
+  --port 11883 \
+  --ssh-target pi5max@192.168.0.20 \
+  --bench-bin './mqtt_bench_rs'
 ```
 
 ---
@@ -116,16 +126,26 @@ cargo build --release --target aarch64-unknown-linux-gnu
 
 ### Скрипт воспроизводимого тестирования
 
-`scripts/bench_broker.py` автоматически прогоняет `QoS 0`, `QoS 1` и `QoS 2` (локально или по SSH на отдельном генераторе), раз в секунду снимает `CPU%`, `VmRSS` и число открытых дескрипторов брокера из `/proc/<pid>` и выводит готовую Markdown-таблицу и JSON:
+`scripts/bench_broker.py` работает с **любым MQTT-брокером** (`Mosquitto`, `FlashMQ`, `NanoMQ`, `EMQX`, `Mochi`, `Rumqttd`, `LocalBro` и др.). Он автоматически прогоняет `QoS 0`, `QoS 1` и `QoS 2` (локально или по SSH на отдельном генераторе), раз в секунду снимает `CPU%`, `VmRSS` и число открытых дескрипторов брокера из `/proc/<pid>` и выводит готовую Markdown-таблицу и JSON:
 
 ```bash
+# Автозапуск любого брокера через --broker-cmd (пример: Mosquitto или FlashMQ)
 python3 scripts/bench_broker.py \
-  --name "LocalBro" \
+  --name "Mosquitto" \
   --broker-host 192.168.0.22 \
   --port 11883 \
-  --broker-cmd "./target/release/localbro --headless --config /tmp/broker.json --socket /tmp/localbro.sock" \
+  --broker-cmd "mosquitto -c /tmp/mosquitto.conf" \
   --ssh-target pi5max@192.168.0.20 \
-  --bench-bin ~/mqtt_bench_rs \
+  --bench-bin './mqtt_bench_rs' \
   --duration 180 \
   --out-json results.json
+
+# Или подключение к уже запущенному брокеру по PID (пример: EMQX или systemd-служба)
+python3 scripts/bench_broker.py \
+  --name "EMQX" \
+  --pid $(pgrep -n beam.smp) \
+  --broker-host 192.168.0.22 \
+  --port 11883 \
+  --ssh-target pi5max@192.168.0.20 \
+  --bench-bin './mqtt_bench_rs'
 ```
