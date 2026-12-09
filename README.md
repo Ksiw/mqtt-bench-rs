@@ -14,7 +14,7 @@
 
 ### Why another generator?
 
-During high-throughput benchmarking on ARM64 SBCs (e.g., Orange Pi 5 Max), Erlang/BEAM-based generators like `emqtt_bench` bottlenecked around ~150k msg/s (QoS 0) and ~31k msg/s (QoS 1) due to per-actor scheduling, heap GC, and per-message socket writes. `mqtt_bench_rs` eliminates those bottlenecks and pushes **4M+ msg/s** even from an 8-core ARM64 board over 1 Gbps Ethernet.
+When pushing multi-million message/sec MQTT loads, Erlang/BEAM-based generators like `emqtt_bench` often bottleneck on per-actor scheduling, heap GC, and per-message socket writes. `mqtt_bench_rs` eliminates those bottlenecks with a share-nothing Tokio architecture and TCP write batching, scaling cleanly across all CPU cores on both `x86_64` and `aarch64` (ARM64) Linux hosts.
 
 ### Key Optimizations
 
@@ -41,16 +41,16 @@ cargo build --release --target aarch64-unknown-linux-gnu
 
 ```bash
 # QoS 0 max throughput (64 pub/sub pairs, 16B payload, batch 128, 3 min, latency)
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 11883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency -d 180
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency -d 180
 
 # QoS 1 with inflight=64
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 11883 -V 4 -c 64 -t 'a/%i' -q 1 -F 64 -s 16 -b 32 --latency -d 180
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 1 -F 64 -s 16 -b 32 --latency -d 180
 
 # QoS 2 with TLS (self-signed cert)
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 18883 -S --insecure -V 4 -c 64 -t 'a/%i' -q 2 -F 64 -s 16 -b 32 --latency -d 180
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 8883 -S --insecure -V 4 -c 64 -t 'a/%i' -q 2 -F 64 -s 16 -b 32 --latency -d 180
 
 # Auto-balanced QoS 0 (zero drop, sub-millisecond p50)
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 11883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency --balance -d 30
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency --balance -d 30
 ```
 
 ### Reproducible Broker Benchmark Script
@@ -58,24 +58,22 @@ cargo build --release --target aarch64-unknown-linux-gnu
 `scripts/bench_broker.py` is **broker-agnostic** — it works with any MQTT broker (`Mosquitto`, `FlashMQ`, `NanoMQ`, `EMQX`, `Mochi`, `Rumqttd`, `LocalBro`, etc.). It runs `QoS 0`, `QoS 1`, and `QoS 2` benchmarks (locally or via SSH on a remote generator), samples the broker's `/proc/<pid>` CPU%, RSS, and open file descriptors every second, and outputs a Markdown table and JSON summary:
 
 ```bash
-# Start any broker automatically via --broker-cmd (example: Mosquitto or FlashMQ)
+# Local run against any broker via --broker-cmd
 python3 scripts/bench_broker.py \
   --name "Mosquitto" \
-  --broker-host 192.168.0.22 \
-  --port 11883 \
+  --broker-host 127.0.0.1 \
+  --port 1883 \
   --broker-cmd "mosquitto -c /tmp/mosquitto.conf" \
-  --ssh-target pi5max@192.168.0.20 \
-  --bench-bin './mqtt_bench_rs' \
   --duration 180 \
   --out-json results.json
 
-# Or attach to an already running broker by PID (example: EMQX or systemd service)
+# Remote generator via SSH + attach to an already running broker by PID
 python3 scripts/bench_broker.py \
   --name "EMQX" \
   --pid $(pgrep -n beam.smp) \
-  --broker-host 192.168.0.22 \
-  --port 11883 \
-  --ssh-target pi5max@192.168.0.20 \
+  --broker-host 192.168.1.10 \
+  --port 1883 \
+  --ssh-target user@generator-host \
   --bench-bin './mqtt_bench_rs'
 ```
 
@@ -85,7 +83,7 @@ python3 scripts/bench_broker.py \
 
 ### Зачем ещё один генератор?
 
-При нагрузочном тестировании с ARM64-одноплатника (например, Orange Pi 5 Max) генераторы на Erlang/BEAM (`emqtt_bench`) упирались в собственный потолок около ~150k msg/s на QoS 0 и ~31k msg/s на QoS 1 из-за планировщика акторов, сборщика мусора и поштучных записей в сокет. `mqtt_bench_rs` убирает эти накладные расходы и выдаёт **4M+ msg/s** даже с 8-ядерного ARM64 по гигабитной сети.
+При нагрузочном тестировании на миллионы сообщений в секунду генераторы на Erlang/BEAM (`emqtt_bench`) часто упираются в планировщик акторов, сборщик мусора и поштучные записи в сокет. `mqtt_bench_rs` убирает эти накладные расходы за счёт share-nothing архитектуры на Tokio и TCP-батчинга, линейно масштабируясь на все ядра CPU как на `x86_64`, так и на `aarch64` (ARM64) Linux.
 
 ### Ключевые оптимизации
 
@@ -112,16 +110,16 @@ cargo build --release --target aarch64-unknown-linux-gnu
 
 ```bash
 # Максимальный QoS 0 (64 пары pub/sub, payload 16B, батч 128, 3 минуты, замер latency)
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 11883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency -d 180
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency -d 180
 
 # QoS 1 с окном inflight=64
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 11883 -V 4 -c 64 -t 'a/%i' -q 1 -F 64 -s 16 -b 32 --latency -d 180
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 1 -F 64 -s 16 -b 32 --latency -d 180
 
 # QoS 2 по TLS (самоподписанный сертификат)
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 18883 -S --insecure -V 4 -c 64 -t 'a/%i' -q 2 -F 64 -s 16 -b 32 --latency -d 180
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 8883 -S --insecure -V 4 -c 64 -t 'a/%i' -q 2 -F 64 -s 16 -b 32 --latency -d 180
 
 # Автобалансировка QoS 0 (0% потерь, субмиллисекундный p50)
-./target/release/mqtt_bench_rs pair --host 192.168.0.22 -p 11883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency --balance -d 30
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency --balance -d 30
 ```
 
 ### Скрипт воспроизводимого тестирования
@@ -129,23 +127,21 @@ cargo build --release --target aarch64-unknown-linux-gnu
 `scripts/bench_broker.py` работает с **любым MQTT-брокером** (`Mosquitto`, `FlashMQ`, `NanoMQ`, `EMQX`, `Mochi`, `Rumqttd`, `LocalBro` и др.). Он автоматически прогоняет `QoS 0`, `QoS 1` и `QoS 2` (локально или по SSH на отдельном генераторе), раз в секунду снимает `CPU%`, `VmRSS` и число открытых дескрипторов брокера из `/proc/<pid>` и выводит готовую Markdown-таблицу и JSON:
 
 ```bash
-# Автозапуск любого брокера через --broker-cmd (пример: Mosquitto или FlashMQ)
+# Локальный запуск любого брокера через --broker-cmd
 python3 scripts/bench_broker.py \
   --name "Mosquitto" \
-  --broker-host 192.168.0.22 \
-  --port 11883 \
+  --broker-host 127.0.0.1 \
+  --port 1883 \
   --broker-cmd "mosquitto -c /tmp/mosquitto.conf" \
-  --ssh-target pi5max@192.168.0.20 \
-  --bench-bin './mqtt_bench_rs' \
   --duration 180 \
   --out-json results.json
 
-# Или подключение к уже запущенному брокеру по PID (пример: EMQX или systemd-служба)
+# Удалённый генератор по SSH + подключение к уже запущенному брокеру по PID
 python3 scripts/bench_broker.py \
   --name "EMQX" \
   --pid $(pgrep -n beam.smp) \
-  --broker-host 192.168.0.22 \
-  --port 11883 \
-  --ssh-target pi5max@192.168.0.20 \
+  --broker-host 192.168.1.10 \
+  --port 1883 \
+  --ssh-target user@generator-host \
   --bench-bin './mqtt_bench_rs'
 ```
