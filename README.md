@@ -16,6 +16,30 @@
 
 When pushing multi-million message/sec MQTT loads, Erlang/BEAM-based generators like `emqtt_bench` often bottleneck on per-actor scheduling, heap GC, and per-message socket writes. `mqtt_bench_rs` eliminates those bottlenecks with a share-nothing Tokio architecture and TCP write batching, scaling cleanly across all CPU cores on both `x86_64` and `aarch64` (ARM64) Linux hosts.
 
+### Performance
+
+The project started after I discovered that the standard `emqtt_bench` load generator itself was becoming a bottleneck. On the same Orange Pi 5 Max, `emqtt_bench` v0.6.4 (Erlang/BEAM) reached approximately 149–170K msg/s at QoS 0 and 31K msg/s at QoS 1. The broker could process considerably more traffic, but the generator could not keep up. This led me to develop `mqtt_bench_rs` in Rust.
+
+#### Measured throughput
+
+All measurements used the same Orange Pi 5 Max as the load generator.
+
+| Load generator | QoS | Payload | Throughput |
+|---|---:|---:|---:|
+| emqtt_bench (Erlang/BEAM) | 0 | — | 149–170K msg/s |
+| emqtt_bench (Erlang/BEAM) | 1 | — | ~31K msg/s |
+| mqtt_bench_rs (Rust) | 0 | 16 bytes | >4.5M msg/s |
+| mqtt_bench_rs (Rust) | 1 | 16 bytes | 1.024M msg/s* |
+| mqtt_bench_rs (Rust) | 0 | 7 bytes | >5.2M msg/s** |
+
+\* QoS 1 throughput demonstrated in the LocalBro broker benchmark. This is a measured result, not the generator's maximum capacity.
+
+\** A separate peak-throughput test. The 7-byte payload was chosen deliberately to reduce the amount of data transferred per message and investigate the message-rate limit. At over 5.2 million messages per second, the Gigabit Ethernet connection became the bottleneck. This result is network-limited, not the generator's computational ceiling.
+
+At QoS 0, mqtt_bench_rs achieved approximately 27–30 times the throughput of emqtt_bench on the same hardware. These figures compare two specific implementations, not programming languages in general.
+
+**Hardware:** Orange Pi 5 Max, 8-core ARM processor, 15 GiB RAM.
+
 ### Key Optimizations
 
 - **Share-nothing per-core architecture:** Each OS worker thread (`-w`, defaults to all CPU cores) runs an isolated single-threaded Tokio runtime + `LocalSet`. Zero cross-thread work-stealing or mutex contention.
@@ -84,6 +108,30 @@ python3 scripts/bench_broker.py \
 ### Зачем ещё один генератор?
 
 При нагрузочном тестировании на миллионы сообщений в секунду генераторы на Erlang/BEAM (`emqtt_bench`) часто упираются в планировщик акторов, сборщик мусора и поштучные записи в сокет. `mqtt_bench_rs` убирает эти накладные расходы за счёт share-nothing архитектуры на Tokio и TCP-батчинга, линейно масштабируясь на все ядра CPU как на `x86_64`, так и на `aarch64` (ARM64) Linux.
+
+### Производительность
+
+Проект появился после того, как выяснилось, что стандартный генератор нагрузки `emqtt_bench` сам становится узким местом. На том же Orange Pi 5 Max `emqtt_bench` v0.6.4 (Erlang/BEAM) достигал примерно 149–170 тыс. сообщ./с при QoS 0 и 31 тыс. сообщ./с при QoS 1. Брокер мог обрабатывать значительно больше, но генератор не успевал. Поэтому был разработан `mqtt_bench_rs` на Rust.
+
+#### Результаты измерений
+
+Все измерения выполнены с одним и тем же генератором нагрузки на Orange Pi 5 Max.
+
+| Генератор нагрузки | QoS | Payload | Пропускная способность |
+|---|---:|---:|---:|
+| emqtt_bench (Erlang/BEAM) | 0 | — | 149–170 тыс. сообщ./с |
+| emqtt_bench (Erlang/BEAM) | 1 | — | ~31 тыс. сообщ./с |
+| mqtt_bench_rs (Rust) | 0 | 16 байт | >4,5 млн сообщ./с |
+| mqtt_bench_rs (Rust) | 1 | 16 байт | 1,024 млн сообщ./с* |
+| mqtt_bench_rs (Rust) | 0 | 7 байт | >5,2 млн сообщ./с** |
+
+\* Результат QoS 1 получен при тестировании брокера LocalBro и не является пределом возможностей генератора.
+
+\** Отдельный тест пиковой скорости. Размер 7 байт выбран специально, чтобы уменьшить объём передаваемых данных и исследовать предел скорости сообщений. При скорости свыше 5,2 млн сообщ./с узким местом стало гигабитное Ethernet-соединение. Результат ограничен сетью, а не вычислительными возможностями генератора.
+
+При QoS 0 mqtt_bench_rs показал примерно в 27–30 раз более высокую скорость, чем emqtt_bench на том же оборудовании. Эти цифры сравнивают две конкретные реализации, а не языки программирования в целом.
+
+**Оборудование:** Orange Pi 5 Max, 8-ядерный процессор ARM, 15 GiB RAM.
 
 ### Ключевые оптимизации
 
