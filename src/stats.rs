@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 #[repr(align(64))]
 pub struct CachePaddedU64(pub AtomicU64);
@@ -35,10 +35,44 @@ impl CachePaddedU64 {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum ConnError {
+    Socket,
+    Bind,
+    TcpAddr,
+    Tcp,
+    Tls,
+    ConnectWrite,
+    ConnackIo,
+    ConnackParse,
+    ConnackReject,
+    SubscribeWrite,
+    SubackIo,
+    SubackParse,
+    SubackReject,
+}
+
+pub const ERROR_NAMES: [&str; 13] = [
+    "socket",
+    "bind",
+    "tcp_addr",
+    "tcp",
+    "tls",
+    "connect_write",
+    "connack_io",
+    "connack_parse",
+    "connack_reject",
+    "subscribe_write",
+    "suback_io",
+    "suback_parse",
+    "suback_reject",
+];
+
 /// Per-worker cache-line-isolated stats slot (zero cross-core contention).
 pub struct WorkerStats {
     pub conn_ok: CachePaddedU64,
-    pub conn_err: CachePaddedU64,
+    pub attempted: CachePaddedU64,
+    errors: [CachePaddedU64; ERROR_NAMES.len()],
     pub pub_msgs: CachePaddedU64,
     pub pub_acks: CachePaddedU64,
     pub pub_bytes: CachePaddedU64,
@@ -52,7 +86,8 @@ impl WorkerStats {
     pub fn new() -> Self {
         Self {
             conn_ok: CachePaddedU64::new(0),
-            conn_err: CachePaddedU64::new(0),
+            attempted: CachePaddedU64::new(0),
+            errors: std::array::from_fn(|_| CachePaddedU64::new(0)),
             pub_msgs: CachePaddedU64::new(0),
             pub_acks: CachePaddedU64::new(0),
             pub_bytes: CachePaddedU64::new(0),
@@ -61,6 +96,10 @@ impl WorkerStats {
             lat_max_ns: CachePaddedU64::new(0),
             lat_buckets: std::array::from_fn(|_| CachePaddedU64::new(0)),
         }
+    }
+
+    pub fn fail(&self, stage: ConnError) {
+        self.errors[stage as usize].add(1);
     }
 
     /// Record latency in nanoseconds into O(1) log2 bucket via leading_zeros().
@@ -78,10 +117,14 @@ impl WorkerStats {
 
 pub struct GlobalStats {
     pub workers: Vec<WorkerStats>,
+    pub source_offset: AtomicU64,
     pub stop: AtomicBool,
     pub stop_tx: watch::Sender<bool>,
     pub stop_rx: watch::Receiver<bool>,
     pub balanced_rate: AtomicU64,
+    pub stop_publishing: AtomicBool,
+    pub publishing_stopped: Notify,
+    pub active_publishers: AtomicU64,
     pub epoch: Instant,
 }
 
@@ -91,10 +134,14 @@ impl GlobalStats {
         let (stop_tx, stop_rx) = watch::channel(false);
         Self {
             workers,
+            source_offset: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             stop_tx,
             stop_rx,
             balanced_rate: AtomicU64::new(0),
+            stop_publishing: AtomicBool::new(false),
+            publishing_stopped: Notify::new(),
+            active_publishers: AtomicU64::new(0),
             epoch: Instant::now(),
         }
     }
@@ -113,7 +160,10 @@ impl GlobalStats {
         let mut s = StatsSnapshot::default();
         for w in &self.workers {
             s.conn_ok += w.conn_ok.load();
-            s.conn_err += w.conn_err.load();
+            s.attempted += w.attempted.load();
+            for (total, count) in s.errors.iter_mut().zip(&w.errors) {
+                *total += count.load();
+            }
             s.pub_msgs += w.pub_msgs.load();
             s.pub_acks += w.pub_acks.load();
             s.pub_bytes += w.pub_bytes.load();
@@ -124,6 +174,7 @@ impl GlobalStats {
                 s.lat_buckets[i] += b.load();
             }
         }
+        s.conn_err = s.errors.iter().sum();
         s
     }
 }
@@ -132,6 +183,8 @@ impl GlobalStats {
 pub struct StatsSnapshot {
     pub conn_ok: u64,
     pub conn_err: u64,
+    pub attempted: u64,
+    pub errors: [u64; ERROR_NAMES.len()],
     pub pub_msgs: u64,
     pub pub_acks: u64,
     pub pub_bytes: u64,
@@ -146,6 +199,8 @@ impl Default for StatsSnapshot {
         Self {
             conn_ok: 0,
             conn_err: 0,
+            attempted: 0,
+            errors: [0; ERROR_NAMES.len()],
             pub_msgs: 0,
             pub_acks: 0,
             pub_bytes: 0,

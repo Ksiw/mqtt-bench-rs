@@ -19,6 +19,7 @@ pub struct Config {
     pub mode: Mode,
     pub host: String,
     pub port: u16,
+    pub source_port_start: Option<u16>,
     pub proto: Proto,
     pub clients: usize,
     pub workers: usize,
@@ -48,6 +49,7 @@ impl Default for Config {
             mode: Mode::Pub,
             host: "127.0.0.1".to_string(),
             port: 1883,
+            source_port_start: None,
             proto: Proto::Mqtt5,
             clients: 64,
             workers: 0,
@@ -151,6 +153,9 @@ pub fn parse_args() -> Result<Option<Config>, String> {
             "-u" | "--username" => cfg.username = Some(next_val(&mut args, "--username")?),
             "-P" | "--password" => cfg.password = Some(next_val(&mut args, "--password")?),
             "--buf-kb" => cfg.buf_kb = parse_num::<usize>(&mut args, "--buf-kb")?.max(4),
+            "--source-port-start" => {
+                cfg.source_port_start = Some(parse_num(&mut args, "--source-port-start")?);
+            }
             "--latency" => cfg.latency = true,
             "--no-nodelay" => cfg.nodelay = false,
             "--json" => cfg.json = true,
@@ -198,6 +203,11 @@ pub fn parse_args() -> Result<Option<Config>, String> {
     }
     if cfg.latency && cfg.size < 8 {
         cfg.size = 8;
+    }
+    if let Some(start) = cfg.source_port_start {
+        if start < 1024 || cfg.clients > 65536 - usize::from(start) {
+            return Err("--source-port-start requires enough ports in 1024..=65535".into());
+        }
     }
     if cfg.workers == 0 {
         cfg.workers = std::thread::available_parallelism()
@@ -248,6 +258,7 @@ OPTIONS:
   -u, --username <USER>  Optional MQTT username
   -P, --password <PASS>  Optional MQTT password
   --buf-kb <KB>          Socket read/write buffer size in KB [default: 64]
+  --source-port-start <N> Bind outgoing ports from N through 65535, skipping busy ports
   --latency              Embed 8-byte monotonic timestamp & report p50/p95/p99/max
   --no-nodelay           Disable TCP_NODELAY (allow Nagle coalescing)
   -S, --tls              Enable TLS transport

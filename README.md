@@ -46,7 +46,7 @@ At QoS 0, mqtt_bench_rs achieved approximately 27–30 times the throughput of e
 - **Zero-alloc hot-path & bitwise framing:** Pre-built wire `PUBLISH` templates (`PublishTemplate`), in-place `packet_id` and 8-byte monotonic timestamp patching, bitwise Variable Byte Integer (`VBI`) encoding/decoding, and `O(1)` buffer clearing.
 - **TCP write batching:** Packs up to `--batch` messages (and `PUBACK`/`PUBREC`/`PUBREL`/`PUBCOMP` replies) into a single `write_all`.
 - **Cache-line isolated stats & O(1) latency histogram:** `#[repr(align(64))]` per-worker atomic counters and a 64-bucket log2 latency histogram using `u64::leading_zeros()` for lock-free `p50` / `p95` / `p99` / `p99.9` / `max`.
-- **Adaptive rate balancer (`--balance`):** Optional AIMD pacing controller in `pair` mode that keeps `pub_rate` aligned with what the broker and receiver can sustain with minimal latency and zero queue overflow.
+- **Adaptive rate balancer (`--balance`):** Optional AIMD pacing controller in `pair` mode that lowers the publish rate after a sustained receive deficit and raises it gradually as send and receive rates converge.
 
 ### Build
 
@@ -73,9 +73,11 @@ cargo build --release --target aarch64-unknown-linux-gnu
 # QoS 2 with TLS (self-signed cert)
 ./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 8883 -S --insecure -V 4 -c 64 -t 'a/%i' -q 2 -F 64 -s 16 -b 32 --latency -d 180
 
-# Auto-balanced QoS 0 (zero drop, sub-millisecond p50)
+# Auto-balanced QoS 0
 ./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency --balance -d 30
 ```
+
+In `pair` mode the generator stops publishing at the end of the timed interval and waits up to five seconds for outstanding messages. JSON output includes `drain_s`, `final_pub_msgs`, `final_recv_msgs`, and `unreceived_msgs`. The throughput and latency fields cover the timed interval. Compare sent and received counts with a unique topic per client (`-t a/%i`), so each publish has one expected delivery.
 
 ### Reproducible Broker Benchmark Script
 
@@ -139,7 +141,7 @@ python3 scripts/bench_broker.py \
 - **Zero-alloc горячий путь и битовый разбор:** заранее собранные шаблоны `PUBLISH` (`PublishTemplate`), обновление `packet_id` и 8-байтного монотонного timestamp на месте (без аллокаций), побитовое кодирование/декодирование Variable Byte Integer (`VBI`) и очистка буфера за `O(1)`.
 - **TCP-батчинг:** упаковка до `--batch` сообщений (и ответных `PUBACK`/`PUBREC`/`PUBREL`/`PUBCOMP`) в один системный вызов `write_all`.
 - **Изолированная статистика и O(1) гистограмма задержек:** счётчики с выравниванием по кэш-линии (`#[repr(align(64))]`) и 64-бакетная логарифмическая гистограмма на `u64::leading_zeros()` для lock-free расчёта `p50` / `p95` / `p99` / `p99.9` / `max`.
-- **Адаптивный балансир (`--balance`):** встроенный AIMD-регулятор для режима `pair`, который автоматически подстраивает скорость отправки под возможности брокера и приёмника с минимальной задержкой и без переполнения очередей.
+- **Адаптивный балансир (`--balance`):** встроенный AIMD-регулятор для режима `pair`, который снижает скорость отправки при устойчивом отставании приёма и постепенно повышает её, когда скорости сравниваются.
 
 ### Сборка
 
@@ -166,9 +168,11 @@ cargo build --release --target aarch64-unknown-linux-gnu
 # QoS 2 по TLS (самоподписанный сертификат)
 ./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 8883 -S --insecure -V 4 -c 64 -t 'a/%i' -q 2 -F 64 -s 16 -b 32 --latency -d 180
 
-# Автобалансировка QoS 0 (0% потерь, субмиллисекундный p50)
+# Автобалансировка QoS 0
 ./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 64 -t 'a/%i' -q 0 -s 16 -b 128 --latency --balance -d 30
 ```
+
+В режиме `pair` генератор завершает отправку по окончании замера и ждёт оставшиеся сообщения до пяти секунд. В JSON для этого есть поля `drain_s`, `final_pub_msgs`, `final_recv_msgs` и `unreceived_msgs`. Скорость и задержка рассчитываются за интервал замера. Для сравнения числа отправок и доставок задайте отдельный топик на клиента (`-t a/%i`), чтобы каждой публикации соответствовала одна доставка.
 
 ### Скрипт воспроизводимого тестирования
 

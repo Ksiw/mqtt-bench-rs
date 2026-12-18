@@ -1,3 +1,4 @@
+use crate::stats::ConnError;
 mod stream;
 
 use std::net::SocketAddr;
@@ -114,6 +115,7 @@ async fn run_client(
 ) {
     let wstats = &stats.workers[worker_id];
 
+    wstats.attempted.add(1);
     let socket = match if addr.is_ipv4() {
         TcpSocket::new_v4()
     } else {
@@ -121,10 +123,33 @@ async fn run_client(
     } {
         Ok(s) => s,
         Err(_) => {
-            wstats.conn_err.add(1);
+            wstats.fail(ConnError::Socket);
             return;
         }
     };
+
+    if let Some(start) = cfg.source_port_start {
+        let ip = if addr.is_ipv4() {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        } else {
+            std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+        };
+        loop {
+            let offset = stats.source_offset.fetch_add(1, Ordering::Relaxed);
+            let Ok(port) = u16::try_from(u64::from(start) + offset) else {
+                wstats.fail(ConnError::Bind);
+                return;
+            };
+            match socket.bind(SocketAddr::new(ip, port)) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(_) => {
+                    wstats.fail(ConnError::Bind);
+                    return;
+                }
+            }
+        }
+    }
 
     let buf_bytes = (cfg.buf_kb * 1024) as u32;
     let _ = socket.set_send_buffer_size(buf_bytes);
@@ -133,8 +158,12 @@ async fn run_client(
 
     let tcp_stream = match socket.connect(addr).await {
         Ok(s) => s,
-        Err(_) => {
-            wstats.conn_err.add(1);
+        Err(e) => {
+            wstats.fail(if e.kind() == std::io::ErrorKind::AddrNotAvailable {
+                ConnError::TcpAddr
+            } else {
+                ConnError::Tcp
+            });
             return;
         }
     };
@@ -147,7 +176,7 @@ async fn run_client(
                 run_stream(tls_stream, worker_id, client_idx, cfg, stats).await;
             }
             Err(_) => {
-                wstats.conn_err.add(1);
+                wstats.fail(ConnError::Tls);
             }
         }
     } else {

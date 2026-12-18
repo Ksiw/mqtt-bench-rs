@@ -8,8 +8,8 @@ mod worker;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
-use cli::parse_args;
-use monitor::{print_summary, run_monitor};
+use cli::{parse_args, Mode};
+use monitor::{drain_publishers, print_summary, run_monitor};
 use stats::GlobalStats;
 use worker::spawn_worker;
 
@@ -73,11 +73,31 @@ fn main() {
 
     monitor_rt.block_on(run_monitor(&cfg, &stats));
 
+    let measurement = if cfg.mode == Mode::Pair {
+        let elapsed = stats.epoch.elapsed().as_secs_f64();
+        let snapshot = stats.snapshot();
+        monitor_rt.block_on(drain_publishers(&stats, true));
+        let drain_secs = (stats.epoch.elapsed().as_secs_f64() - elapsed).max(0.0);
+        Some((snapshot, elapsed, drain_secs))
+    } else {
+        if cfg.mode == Mode::Pub
+            && cfg.qos == 0
+            && !monitor_rt.block_on(drain_publishers(&stats, false))
+        {
+            eprintln!("QoS 0 write timeout: final batch counts may be incomplete");
+        }
+        None
+    };
+
     stats.trigger_stop();
     for h in worker_handles {
         let _ = h.join();
     }
 
     let final_snap = stats.snapshot();
-    print_summary(&cfg, &final_snap, stats.epoch.elapsed().as_secs_f64());
+    if let Some((snapshot, elapsed, drain_secs)) = measurement {
+        print_summary(&cfg, &snapshot, elapsed, Some((&final_snap, drain_secs)));
+    } else {
+        print_summary(&cfg, &final_snap, stats.epoch.elapsed().as_secs_f64(), None);
+    }
 }

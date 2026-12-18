@@ -1,3 +1,4 @@
+use crate::stats::ConnError;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -13,6 +14,14 @@ use crate::mqtt_wire::{
     write_pubrec, write_pubrel, FrameEvent, PublishTemplate, PINGREQ_BYTES,
 };
 use crate::stats::GlobalStats;
+
+struct ActivePublisher<'a>(&'a GlobalStats);
+
+impl Drop for ActivePublisher<'_> {
+    fn drop(&mut self) {
+        self.0.active_publishers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 pub(super) async fn run_stream<S>(
     mut stream: S,
@@ -159,6 +168,8 @@ pub(super) async fn run_stream<S>(
     };
 
     if needs_writer {
+        stats.active_publishers.fetch_add(1, Ordering::SeqCst);
+        let publisher = ActivePublisher(&stats);
         let mut tpl = PublishTemplate::new(cfg.proto, &topic, cfg.qos, cfg.size);
         let mut batch_buf = Vec::with_capacity(tpl.bytes.len() * cfg.batch);
         let mut next_pid: u16 = 1;
@@ -167,7 +178,7 @@ pub(super) async fn run_stream<S>(
         let mut pace_sent: u64 = 0;
         let mut prev_dyn_rate: u64 = cfg.rate_per_sec;
 
-        while !stats.stop.load(Ordering::Relaxed) {
+        while !stats.stop_publishing.load(Ordering::SeqCst) {
             let count = if cfg.qos == 0 {
                 cfg.batch
             } else {
@@ -238,9 +249,23 @@ pub(super) async fn run_stream<S>(
                 let expected_secs = (pace_sent as f64) / client_rate;
                 let elapsed_secs = pace_start.elapsed().as_secs_f64();
                 if expected_secs > elapsed_secs + 0.001 {
-                    tokio::time::sleep(Duration::from_secs_f64(expected_secs - elapsed_secs)).await;
+                    let stopped = stats.publishing_stopped.notified();
+                    if stats.stop_publishing.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs_f64(expected_secs - elapsed_secs)) => {}
+                        _ = stopped => break,
+                    }
                 }
             }
+        }
+        drop(publisher);
+        if cfg.mode == Mode::Pair && stats.stop_publishing.load(Ordering::SeqCst) {
+            if let Some(rh) = reader_handle {
+                let _ = rh.await;
+            }
+            return;
         }
     } else if let Some(rh) = reader_handle {
         let _ = rh.await;
@@ -269,7 +294,7 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
         cfg.password.as_deref(),
     );
     if stream.write_all(&connect_pkt).await.is_err() {
-        wstats.conn_err.add(1);
+        wstats.fail(ConnError::ConnectWrite);
         return None;
     }
 
@@ -279,7 +304,10 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
     let mut conn_ok = false;
     while !stats.stop.load(Ordering::Relaxed) {
         let n = match stream.read(&mut tmp).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => {
+                wstats.fail(ConnError::ConnackIo);
+                return None;
+            }
             Ok(n) => n,
         };
         read_buf.extend_from_slice(&tmp[..n]);
@@ -297,7 +325,8 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .is_err()
         {
-            break;
+            wstats.fail(ConnError::ConnackParse);
+            return None;
         }
         if pos == read_buf.len() {
             read_buf.clear();
@@ -305,7 +334,8 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
             read_buf.drain(..pos);
         }
         if failed {
-            break;
+            wstats.fail(ConnError::ConnackReject);
+            return None;
         }
         if acked {
             conn_ok = true;
@@ -314,23 +344,24 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     if !conn_ok {
-        wstats.conn_err.add(1);
         return None;
     }
-    wstats.conn_ok.add(1);
-
     let topic = cfg.topic.replace("%i", &client_idx.to_string());
 
     if matches!(cfg.mode, Mode::Sub | Mode::Pair) {
         let sub_pkt = build_subscribe_packet(cfg.proto, 1, &topic, cfg.qos);
         if stream.write_all(&sub_pkt).await.is_err() {
+            wstats.fail(ConnError::SubscribeWrite);
             return None;
         }
         let mut sub_acked = false;
         let mut sub_failed = false;
         while !sub_acked && !stats.stop.load(Ordering::Relaxed) {
             let n = match stream.read(&mut tmp).await {
-                Ok(0) | Err(_) => return None,
+                Ok(0) | Err(_) => {
+                    wstats.fail(ConnError::SubackIo);
+                    return None;
+                }
                 Ok(n) => n,
             };
             read_buf.extend_from_slice(&tmp[..n]);
@@ -343,10 +374,11 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
             })
             .is_err()
             {
+                wstats.fail(ConnError::SubackParse);
                 return None;
             }
             if sub_failed {
-                wstats.conn_err.add(1);
+                wstats.fail(ConnError::SubackReject);
                 return None;
             }
             if pos == read_buf.len() {
@@ -355,7 +387,11 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
                 read_buf.drain(..pos);
             }
         }
+        if !sub_acked {
+            return None;
+        }
     }
 
+    wstats.conn_ok.add(1);
     Some((read_buf, tmp, topic))
 }
