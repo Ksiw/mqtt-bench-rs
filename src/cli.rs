@@ -41,6 +41,7 @@ pub struct Config {
     pub tls: bool,
     pub insecure: bool,
     pub balance: bool,
+    pub preconnect_timeout_secs: Option<u64>,
 }
 
 impl Default for Config {
@@ -71,6 +72,7 @@ impl Default for Config {
             tls: false,
             insecure: false,
             balance: false,
+            preconnect_timeout_secs: None,
         }
     }
 }
@@ -162,10 +164,27 @@ pub fn parse_args() -> Result<Option<Config>, String> {
             "-S" | "--tls" => cfg.tls = true,
             "--insecure" => cfg.insecure = true,
             "--balance" => cfg.balance = true,
+            "--preconnect" => {
+                cfg.preconnect_timeout_secs.get_or_insert(45);
+            }
+            "--preconnect-timeout" => {
+                cfg.preconnect_timeout_secs = Some(parse_num(&mut args, "--preconnect-timeout")?);
+            }
             other => return Err(format!("Unknown argument: {other}")),
         }
     }
 
+    if let Some(timeout) = cfg.preconnect_timeout_secs {
+        if cfg.mode != Mode::Pair {
+            return Err("--preconnect is only supported in pair mode".into());
+        }
+        if timeout == 0 {
+            return Err("--preconnect-timeout must be >= 1".into());
+        }
+        if cfg.keepalive != 0 && timeout > cfg.keepalive as u64 {
+            return Err("--preconnect-timeout exceeds keepalive; increase -k or set -k 0".into());
+        }
+    }
     if cfg.clients == 0 {
         return Err("--clients must be >= 1".into());
     }
@@ -264,6 +283,9 @@ OPTIONS:
   -S, --tls              Enable TLS transport
   --insecure             Skip TLS certificate verification
   --balance              Auto-balance publish rate so recv keeps up with pub (pair mode)
+  --preconnect           Wait for every CONNACK/SUBACK before measuring (pair mode)
+                          With -r, stagger the initial batches. Default timeout: 45 s.
+  --preconnect-timeout <SECS> Enable preconnect with a custom timeout
   --json                 Print final summary as JSON"
     );
 }

@@ -79,6 +79,16 @@ cargo build --release --target aarch64-unknown-linux-gnu
 
 In `pair` mode the generator stops publishing at the end of the timed interval and waits up to five seconds for outstanding messages. JSON output includes `drain_s`, `final_pub_msgs`, `final_recv_msgs`, and `unreceived_msgs`. The throughput and latency fields cover the timed interval. Compare sent and received counts with a unique topic per client (`-t a/%i`), so each publish has one expected delivery.
 
+
+### Coordinated start for pair benchmarks
+
+For a large number of connections, `--preconnect` waits until every client has received both CONNACK and SUBACK before the timed benchmark begins. With a fixed global publish rate (`-r`), initial batches are spread deterministically across one pacing interval instead of producing a synchronized burst. The default timeout is 45 seconds; `--preconnect-timeout SECONDS` also enables the barrier and sets a custom timeout. If any connection or subscription fails, or the timeout expires, the run exits nonzero without starting the measurement. For longer timeouts increase MQTT keepalive (`-k`) or set it to zero. Without these options, the original per-client startup and measurement behavior is unchanged.
+
+```bash
+# 4096 connected clients, unique topics, controlled aggregate rate
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 4096 -w 4 -R 2048 -t 'a/%i' -q 0 -s 16 -b 32 -r 1000000 --preconnect --latency -d 25 --json
+```
+
 ### Reproducible Broker Benchmark Script
 
 `scripts/bench_broker.py` is **broker-agnostic** — it works with any MQTT broker (`Mosquitto`, `FlashMQ`, `NanoMQ`, `EMQX`, `Mochi`, `Rumqttd`, `LocalBro`, etc.). It runs `QoS 0`, `QoS 1`, and `QoS 2` benchmarks (locally or via SSH on a remote generator), samples the broker's `/proc/<pid>` CPU%, RSS, and open file descriptors every second, and outputs a Markdown table and JSON summary:
@@ -173,6 +183,16 @@ cargo build --release --target aarch64-unknown-linux-gnu
 ```
 
 В режиме `pair` генератор завершает отправку по окончании замера и ждёт оставшиеся сообщения до пяти секунд. В JSON для этого есть поля `drain_s`, `final_pub_msgs`, `final_recv_msgs` и `unreceived_msgs`. Скорость и задержка рассчитываются за интервал замера. Для сравнения числа отправок и доставок задайте отдельный топик на клиента (`-t a/%i`), чтобы каждой публикации соответствовала одна доставка.
+
+
+### Согласованный старт в режиме pair
+
+Для большого числа соединений `--preconnect` ждёт CONNACK и SUBACK всех клиентов до запуска таймера измерения. При заданной общей скорости публикации (`-r`) первые батчи детерминированно распределяются по одному интервалу отправки вместо синхронного всплеска. Тайм-аут по умолчанию 45 секунд; `--preconnect-timeout СЕКУНДЫ` также включает барьер и задаёт собственный тайм-аут. При ошибке подключения, подписки или истечении тайм-аута тест завершается с ненулевым кодом до начала измерения. Для длинного тайм-аута увеличьте MQTT keepalive (`-k`) или установите его в 0. Без этих опций прежнее поведение запуска и измерения не меняется.
+
+```bash
+# 4096 подключённых клиентов, отдельные топики, ограниченная общая скорость
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -V 4 -c 4096 -w 4 -R 2048 -t 'a/%i' -q 0 -s 16 -b 32 -r 1000000 --preconnect --latency -d 25 --json
+```
 
 ### Скрипт воспроизводимого тестирования
 

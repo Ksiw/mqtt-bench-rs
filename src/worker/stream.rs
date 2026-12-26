@@ -39,6 +39,27 @@ pub(super) async fn run_stream<S>(
         return;
     };
 
+    // This gate is opt-in: existing pair runs still start each client on SUBACK.
+    if cfg.preconnect_timeout_secs.is_some() {
+        let mut start_rx = stats.start_tx.subscribe();
+        if !*start_rx.borrow() && start_rx.changed().await.is_err() {
+            return;
+        }
+        if cfg.rate_per_sec > 0 {
+            // Spread the first batch across one pacing interval rather than
+            // releasing every client into a synchronized burst.
+            let delay = initial_batch_delay(&cfg, client_idx);
+            let stopped = stats.publishing_stopped.notified();
+            if stats.stop_publishing.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = stopped => return,
+            }
+        }
+    }
+
     if cfg.mode == Mode::Conn {
         let ka_secs = (cfg.keepalive / 2).max(1) as u64;
         let mut iv = tokio::time::interval(Duration::from_secs(ka_secs));
@@ -394,4 +415,52 @@ async fn prepare_stream<S: AsyncRead + AsyncWrite + Unpin>(
 
     wstats.conn_ok.add(1);
     Some((read_buf, tmp, topic))
+}
+
+fn initial_batch_delay(cfg: &Config, client_idx: usize) -> Duration {
+    if cfg.rate_per_sec == 0 {
+        return Duration::ZERO;
+    }
+    let batch = if cfg.qos == 0 {
+        cfg.batch
+    } else {
+        cfg.batch.min(cfg.inflight)
+    };
+    let fraction = (client_idx as u32).wrapping_mul(2654435761) as f64 / 4294967296.0;
+    let interval = batch as f64 * cfg.clients as f64 / cfg.rate_per_sec as f64;
+    let limit = if cfg.duration_secs == 0 {
+        // Avoid overflowing a timer for extreme argument combinations.
+        u32::MAX as f64
+    } else {
+        cfg.duration_secs.min(u32::MAX as u64) as f64
+    };
+    Duration::from_secs_f64((fraction * interval).min(limit))
+}
+
+#[cfg(test)]
+mod preconnect_tests {
+    use super::*;
+
+    #[test]
+    fn first_batches_stagger_within_one_interval() {
+        let cfg = Config {
+            mode: Mode::Pair,
+            clients: 4096,
+            qos: 0,
+            batch: 32,
+            rate_per_sec: 1_000_000,
+            ..Config::default()
+        };
+        let interval = Duration::from_secs_f64(32.0 * 4096.0 / 1_000_000.0);
+        assert_eq!(initial_batch_delay(&cfg, 0), Duration::ZERO);
+        assert!(initial_batch_delay(&cfg, 1) > Duration::ZERO);
+        assert_ne!(initial_batch_delay(&cfg, 1), initial_batch_delay(&cfg, 2));
+        assert!((0..cfg.clients).all(|i| initial_batch_delay(&cfg, i) < interval));
+    }
+
+    #[test]
+    fn unlimited_rate_has_no_initial_delay() {
+        let cfg = Config::default();
+        assert_eq!(initial_batch_delay(&cfg, 123), Duration::ZERO);
+    }
 }

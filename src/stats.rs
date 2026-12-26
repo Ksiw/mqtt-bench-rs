@@ -122,6 +122,7 @@ pub struct GlobalStats {
     pub stop_tx: watch::Sender<bool>,
     pub stop_rx: watch::Receiver<bool>,
     pub balanced_rate: AtomicU64,
+    pub start_tx: watch::Sender<bool>,
     pub stop_publishing: AtomicBool,
     pub publishing_stopped: Notify,
     pub active_publishers: AtomicU64,
@@ -132,6 +133,7 @@ impl GlobalStats {
     pub fn new(num_workers: usize) -> Self {
         let workers = (0..num_workers).map(|_| WorkerStats::new()).collect();
         let (stop_tx, stop_rx) = watch::channel(false);
+        let (start_tx, _) = watch::channel(false);
         Self {
             workers,
             source_offset: AtomicU64::new(0),
@@ -139,6 +141,7 @@ impl GlobalStats {
             stop_tx,
             stop_rx,
             balanced_rate: AtomicU64::new(0),
+            start_tx,
             stop_publishing: AtomicBool::new(false),
             publishing_stopped: Notify::new(),
             active_publishers: AtomicU64::new(0),
