@@ -61,6 +61,25 @@ cargo build --release --locked
 cargo build --release --target aarch64-unknown-linux-gnu
 ```
 
+### Quick Start
+
+```bash
+# Build release binary
+cargo build --release --locked
+
+# Run a 15s pub/sub test against a local broker with latency stats
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -c 64 -t 'a/%i' -q 0 -s 16 --latency -d 15
+```
+
+#### Modes
+
+| Mode | Description |
+|---|---|
+| `pub` | Publishers only: sends messages to the topic pattern (`-t`) at the target or unlimited rate. |
+| `sub` | Subscribers only: connects, subscribes to `-t`, and counts incoming messages (and latency if `--latency`). |
+| `pair` | Combined publishers and subscribers: each client both publishes and receives on `-t` (use `-t 'a/%i'` for 1:1 delivery checks and `--drain` summary). |
+| `conn` | Connections only: opens `-c` MQTT connections and holds them (useful for connection-rate and memory-per-client tests). |
+
 ### Usage
 
 ```bash
@@ -165,6 +184,25 @@ cargo build --release --locked
 ```bash
 cargo build --release --target aarch64-unknown-linux-gnu
 ```
+
+### Быстрый старт
+
+```bash
+# Собрать релизный бинарник
+cargo build --release --locked
+
+# Запустить 15-секундный тест pub/sub к локальному брокеру с замером задержки
+./target/release/mqtt_bench_rs pair --host 127.0.0.1 -p 1883 -c 64 -t 'a/%i' -q 0 -s 16 --latency -d 15
+```
+
+#### Режимы работы
+
+| Режим | Описание |
+|---|---|
+| `pub` | Только публикаторы: отправляют сообщения в топик по шаблону `-t` (с лимитом `-r` или без). |
+| `sub` | Только подписчики: подключаются, подписываются на `-t` и считают входящие сообщения (и latency с `--latency`). |
+| `pair` | Совмещённые пары pub/sub: каждый клиент и отправляет, и принимает сообщения на `-t` (с `-t 'a/%i'` удобно проверять доставку 1:1 и дренаж). |
+| `conn` | Только соединения: открывает `-c` MQTT-клиентов и удерживает их (для проверки скорости подключений и памяти на клиент). |
 
 ### Примеры запуска
 
